@@ -23,6 +23,11 @@ select,input,button,.btn{font:inherit;font-size:16px;padding:9px;border:1px soli
 .c.non img{filter:grayscale(1);opacity:.4}
 .c.oui{border-color:var(--paille)}
 #etat{padding:0 12px}
+#fiche h2{font-size:18px}
+#fiche li{margin-bottom:8px}
+#fiche .outils{padding:0}
+#fiche .outils>*{flex:1 1 100%}
+[hidden]{display:none!important}
 .scan{background:var(--paille);color:#122a3a}
 dialog{width:min(92vw,420px);border:0;border-radius:12px;background:var(--fond);color:var(--texte)}
 #choix{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px}
@@ -38,11 +43,23 @@ footer{display:flex;gap:8px;flex-wrap:wrap;padding:12px}
 <div class="outils">
   <select id="set" aria-label="Extension"></select>
   <input id="q" type="search" placeholder="Nom ou numéro">
-  <select id="filtre" aria-label="Filtre"><option value="">Toutes</option><option value="oui">Possédées</option><option value="non">Manquantes</option></select>
+  <select id="filtre" aria-label="Filtre"><option value="">Toutes</option><option value="oui">Possédées</option><option value="non">Manquantes</option><option value="doubles">Doublons de cette extension</option><option value="tous">Tous mes doublons</option></select>
   <button id="maj">Actualiser les prix</button>
   <label class="btn scan">Scanner une carte <input id="photo" type="file" accept="image/*" capture="environment" hidden></label>
 </div>
 <p id="etat" role="status"></p>
+<dialog id="fiche">
+  <h2 id="titre"></h2>
+  <ul id="historique"></ul>
+  <div class="outils">
+    <select id="mode" aria-label="Comment je l’ai eue"><option>Achetée</option><option>Échangée</option><option>Tirée d’un booster</option><option>Offerte</option></select>
+    <input id="paye" type="number" min="0" step="0.01" inputmode="decimal" placeholder="Prix payé (€)">
+    <input id="contre" placeholder="Échangée contre…">
+    <input id="date" type="date" aria-label="Date d’obtention">
+    <button id="ajouter">Ajouter un exemplaire</button>
+    <button id="retour">Fermer</button>
+  </div>
+</dialog>
 <dialog id="scan">
   <p id="msg" role="status"></p>
   <div class="outils"><input id="num" placeholder="OP01-001" aria-label="Numéro de carte"><button id="chercher">Chercher</button></div>
@@ -61,7 +78,9 @@ const $ = id => document.getElementById(id);
 const lire = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const ecrire = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } };
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
-let possede = lire("possede", {});
+const migrer = o => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, Array.isArray(v) ? v : [{}]]));
+let possede = migrer(lire("possede", {}));
+let fiches = lire("fiches", {});
 let cartes = [];
 let demande = 0;
 
@@ -123,6 +142,17 @@ const versCarte = c => ({
   rar: c.rarity, prix: parseFloat(c.market_price)
 });
 const prix = p => Number.isFinite(p) ? p.toFixed(2) + " $" : "Prix inconnu";
+const aujourdhui = () => new Date().toLocaleDateString("fr-CA");
+function sauver() {
+  const ok = ecrire("possede", possede) && ecrire("fiches", fiches);
+  if (!ok) $("etat").textContent = "La sauvegarde a échoué. Exporte ta collection.";
+  return ok;
+}
+function ajouter(c, infos) {
+  (possede[c.id] ||= []).push(infos);
+  fiches[c.id] = c;
+  return sauver();
+}
 const somme = l => l.reduce((t, c) => t + (c.prix || 0), 0);
 
 function afficher() {
@@ -130,36 +160,70 @@ function afficher() {
   const miennes = cartes.filter(c => possede[c.id]);
   $("barre").value = cartes.length ? miennes.length / cartes.length : 0;
   $("stats").textContent = `${miennes.length} / ${cartes.length} cartes. Valeur possédée : ${prix(somme(miennes))}. Manquantes : ${prix(somme(cartes) - somme(miennes))}.`;
-  $("grille").innerHTML = cartes
+  const source = f === "tous" ? Object.keys(possede).map(id => fiches[id] || cartes.find(c => c.id === id)).filter(Boolean) : cartes;
+  $("grille").innerHTML = source
     .filter(c => (c.nom + " " + c.num).toLowerCase().includes(q))
-    .filter(c => !f || (f === "oui") === !!possede[c.id])
+    .filter(c => !f || (f === "oui" ? !!possede[c.id] : f === "non" ? !possede[c.id] : possede[c.id]?.length > 1))
     .map(c => `<button class="c ${possede[c.id] ? "oui" : "non"}" data-id="${esc(c.id)}" aria-pressed="${!!possede[c.id]}">
       <img loading="lazy" referrerpolicy="no-referrer" src="${esc(c.img)}" alt="${esc(c.num)}">
-      <b>${esc(c.nom)}</b><span>${esc(c.num)} ${esc(c.rar)}</span><span>${prix(c.prix)}</span></button>`)
+      <b>${esc(c.nom)}${possede[c.id]?.length > 1 ? " ×" + possede[c.id].length : ""}</b><span>${esc(c.num)} ${esc(c.rar)}</span><span>${prix(c.prix)}</span></button>`)
     .join("");
 }
 
+let ouverte;
+function montrerFiche() {
+  const liste = possede[ouverte.id] || [];
+  $("titre").textContent = `${ouverte.nom} (${ouverte.num}) : ${liste.length} exemplaire(s)`;
+  $("historique").innerHTML = liste.map((x, i) => `<li>${x.date ? "Ajoutée le " + esc(x.date.split("-").reverse().join("/")) : "Date inconnue"}${x.mode ? ", " + esc(x.mode.toLowerCase()) : ""}${x.paye ? " " + esc(x.paye) + " €" : ""}${x.contre ? " contre " + esc(x.contre) : ""} <button data-i="${i}">Retirer</button></li>`).join("");
+}
+function champs() {
+  $("paye").hidden = $("mode").value !== "Achetée";
+  $("contre").hidden = $("mode").value !== "Échangée";
+}
+$("mode").onchange = champs;
 $("grille").onclick = e => {
   const b = e.target.closest(".c");
   if (!b) return;
-  const id = b.dataset.id;
-  possede[id] ? delete possede[id] : possede[id] = 1;
-  if (!ecrire("possede", possede)) $("etat").textContent = "La sauvegarde a échoué. Exporte ta collection.";
+  ouverte = cartes.find(c => c.id === b.dataset.id) || fiches[b.dataset.id];
+  $("paye").value = $("contre").value = "";
+  $("date").value = aujourdhui();
+  champs();
+  montrerFiche();
+  $("fiche").showModal();
+};
+$("ajouter").onclick = () => {
+  const mode = $("mode").value;
+  ajouter(ouverte, { date: $("date").value, mode,
+    paye: mode === "Achetée" ? $("paye").value : "",
+    contre: mode === "Échangée" ? $("contre").value.trim() : "" });
+  montrerFiche();
   afficher();
 };
+$("historique").onclick = e => {
+  const i = e.target.dataset.i;
+  if (i === undefined) return;
+  possede[ouverte.id].splice(i, 1);
+  if (!possede[ouverte.id].length) delete possede[ouverte.id];
+  sauver();
+  montrerFiche();
+  afficher();
+};
+$("retour").onclick = () => $("fiche").close();
 $("q").oninput = $("filtre").onchange = afficher;
 $("set").onchange = () => charger(false);
 $("maj").onclick = () => charger(true);
 $("export").onclick = () => {
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([JSON.stringify(possede)], { type: "application/json" }));
+  a.href = URL.createObjectURL(new Blob([JSON.stringify({ possede, fiches })], { type: "application/json" }));
   a.download = "ma-collection-one-piece.json";
   a.click();
 };
 $("import").onchange = async e => {
   try {
-    Object.assign(possede, JSON.parse(await e.target.files[0].text()));
-    ecrire("possede", possede);
+    const d = JSON.parse(await e.target.files[0].text());
+    Object.assign(possede, migrer(d.possede || d));
+    Object.assign(fiches, d.fiches);
+    sauver();
     afficher();
     $("etat").textContent = "Collection importée.";
   } catch { $("etat").textContent = "Ce fichier n’est pas une sauvegarde valide."; }
@@ -226,8 +290,7 @@ $("choix").onclick = e => {
   const b = e.target.closest(".c");
   if (!b) return;
   const c = trouvees[b.dataset.i];
-  possede[c.id] = 1;
-  $("msg").textContent = ecrire("possede", possede) ? c.nom + " ajoutée à ta collection." : "La sauvegarde a échoué.";
+  $("msg").textContent = ajouter(c, { date: aujourdhui() }) ? c.nom + " ajoutée à ta collection." : "La sauvegarde a échoué.";
   $("choix").innerHTML = "";
   afficher();
 };
