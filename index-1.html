@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Mon classeur One Piece</title>
+<link href="https://fonts.googleapis.com/css2?family=Pirata+One&display=swap" rel="stylesheet">
+<style>
+:root{--mer:#0f3b57;--fond:#e8f1f4;--carte:#fff;--texte:#122a3a;--paille:#f2c14e;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--fond:#081c2a;--carte:#10324a;--texte:#e8f1f4;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--fond);color:var(--texte);font:15px system-ui,sans-serif;padding-bottom:env(safe-area-inset-bottom)}
+header{background:var(--mer);color:#fff;padding:calc(12px + env(safe-area-inset-top)) 12px 12px}
+h1{font:34px "Pirata One",Georgia,serif;margin:0 0 6px;color:var(--paille)}
+progress{width:100%;height:12px;accent-color:var(--paille)}
+.outils{display:flex;flex-wrap:wrap;gap:8px;padding:10px 12px}
+select,input,button,.btn{font:inherit;font-size:16px;padding:9px;border:1px solid #6b8ba0;border-radius:8px;background:var(--carte);color:var(--texte)}
+#set,#q{flex:1 1 100%;min-width:0}
+#grille{display:grid;grid-template-columns:repeat(auto-fill,minmax(105px,1fr));gap:10px;padding:0 12px 20px}
+.c{padding:0 0 6px;text-align:center;overflow:hidden;cursor:pointer;border:2px solid transparent}
+.c img{width:100%;aspect-ratio:63/88;object-fit:cover;display:block;font-size:12px}
+.c b,.c span{display:block;font-size:12px;padding:2px 4px}
+.c.non img{filter:grayscale(1);opacity:.4}
+.c.oui{border-color:var(--paille)}
+#etat{padding:0 12px}
+#fiche h2{font-size:18px}
+#fiche li{margin-bottom:8px}
+#fiche .outils{padding:0}
+#fiche .outils>*{flex:1 1 100%}
+[hidden]{display:none!important}
+.scan{background:var(--paille);color:#122a3a}
+dialog{width:min(92vw,420px);border:0;border-radius:12px;background:var(--fond);color:var(--texte)}
+#choix{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px}
+footer{display:flex;gap:8px;flex-wrap:wrap;padding:12px}
+</style>
+</head>
+<body>
+<header>
+  <h1>Mon classeur One Piece</h1>
+  <progress id="barre" value="0" max="1"></progress>
+  <div id="stats">Chargement…</div>
+</header>
+<div class="outils">
+  <select id="set" aria-label="Extension"></select>
+  <input id="q" type="search" placeholder="Nom ou numéro">
+  <select id="filtre" aria-label="Filtre"><option value="">Toutes</option><option value="oui">Possédées</option><option value="non">Manquantes</option><option value="doubles">Doublons de cette extension</option><option value="tous">Tous mes doublons</option></select>
+  <button id="maj">Actualiser les prix</button>
+  <label class="btn scan">Scanner une carte <input id="photo" type="file" accept="image/*" capture="environment" hidden></label>
+</div>
+<p id="etat" role="status"></p>
+<dialog id="fiche">
+  <h2 id="titre"></h2>
+  <ul id="historique"></ul>
+  <div class="outils">
+    <select id="mode" aria-label="Comment je l’ai eue"><option>Achetée</option><option>Échangée</option><option>Tirée d’un booster</option><option>Offerte</option></select>
+    <input id="paye" type="number" min="0" step="0.01" inputmode="decimal" placeholder="Prix payé (€)">
+    <input id="contre" placeholder="Échangée contre…">
+    <input id="date" type="date" aria-label="Date d’obtention">
+    <button id="ajouter">Ajouter un exemplaire</button>
+    <button id="retour">Fermer</button>
+  </div>
+</dialog>
+<dialog id="scan">
+  <p id="msg" role="status"></p>
+  <div class="outils"><input id="num" placeholder="OP01-001" aria-label="Numéro de carte"><button id="chercher">Chercher</button></div>
+  <div id="choix"></div>
+  <button id="fermer">Fermer</button>
+</dialog>
+<main id="grille"></main>
+<footer>
+  <button id="export">Exporter ma collection</button>
+  <label class="btn">Importer <input id="import" type="file" accept=".json" hidden></label>
+</footer>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script>
+const API = "https://optcgapi.com/api";
+const $ = id => document.getElementById(id);
+const lire = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+const ecrire = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } };
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
+const migrer = o => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, Array.isArray(v) ? v : [{}]]));
+let possede = migrer(lire("possede", {}));
+let fiches = lire("fiches", {});
+let cartes = [];
+let demande = 0;
+
+async function get(chemin) {
+  const r = await fetch(API + chemin);
+  if (!r.ok) throw new Error("Erreur " + r.status);
+  return r.json();
+}
+
+// Liste intégrée : toutes les extensions restent visibles même si la base ne répond pas
+let listeHorsLigne = false;
+async function listeSets() {
+  const code = (p, i) => p + "-" + String(i).padStart(2, "0");
+  const suite = (p, n) => Array.from({ length: n }, (_, i) => code(p, i + 1));
+  const base = [...suite("OP", 18), "EB-01", "EB-02", "EB-03", "EB-05", "PRB-01", "PRB-02", ...suite("ST", 36)]
+    .map(c => ({ c, t: c, v: (c.startsWith("ST") ? "decks/" : "sets/") + c }));
+  let recu = 0;
+  for (const [url, type] of [["/allSets/", "sets"], ["/allDecks/", "decks"]]) {
+    try {
+      for (const s of await get(url)) {
+        const id = s.set_id || s.structure_deck_id || s.st_id;
+        if (!id) continue;
+        recu++;
+        const net = id.replace(/-/g, "");
+        const trouve = base.find(x => net.startsWith(x.c.replace("-", "")));
+        const entree = { v: type + "/" + id, t: id + " " + (s.set_name || s.structure_deck_name || s.st_name || "") };
+        trouve ? Object.assign(trouve, entree) : base.push({ c: id, ...entree });
+      }
+    } catch {}
+  }
+  listeHorsLigne = !recu;
+  return [...base, { v: "promos", t: "Cartes promo" }];
+}
+
+async function charger(forcer) {
+  const set = $("set").value, n = ++demande;
+  const cache = lire("cartes:" + set);
+  cartes = cache || [];
+  afficher();
+  ecrire("dernier", set);
+  if (cache && !forcer) { $("etat").textContent = ""; return; }
+  $("etat").textContent = "Chargement des cartes…";
+  try {
+    const data = await get(set === "promos" ? "/allPromoCards/" : "/" + set + "/");
+    if (n !== demande) return;
+    cartes = data.map(versCarte).sort((a, b) => a.id.localeCompare(b.id));
+    ecrire("cartes:" + set, cartes);
+    $("etat").textContent = "";
+  } catch {
+    if (n !== demande) return;
+    $("etat").textContent = "Impossible de charger les cartes. Vérifie ta connexion, puis touche « Actualiser les prix ».";
+  }
+  afficher();
+}
+
+const versCarte = c => ({
+  id: (c.card_image_id || c.card_set_id) + "|" + c.card_name,
+  num: c.card_set_id, nom: c.card_name, img: c.card_image,
+  rar: c.rarity, prix: parseFloat(c.market_price)
+});
+const prix = p => Number.isFinite(p) ? p.toFixed(2) + " $" : "Prix inconnu";
+const aujourdhui = () => new Date().toLocaleDateString("fr-CA");
+function sauver() {
+  const ok = ecrire("possede", possede) && ecrire("fiches", fiches);
+  if (!ok) $("etat").textContent = "La sauvegarde a échoué. Exporte ta collection.";
+  return ok;
+}
+function ajouter(c, infos) {
+  (possede[c.id] ||= []).push(infos);
+  fiches[c.id] = c;
+  return sauver();
+}
+const somme = l => l.reduce((t, c) => t + (c.prix || 0), 0);
+
+function afficher() {
+  const q = $("q").value.trim().toLowerCase(), f = $("filtre").value;
+  const miennes = cartes.filter(c => possede[c.id]);
+  $("barre").value = cartes.length ? miennes.length / cartes.length : 0;
+  $("stats").textContent = `${miennes.length} / ${cartes.length} cartes. Valeur possédée : ${prix(somme(miennes))}. Manquantes : ${prix(somme(cartes) - somme(miennes))}.`;
+  const source = f === "tous" ? Object.keys(possede).map(id => fiches[id] || cartes.find(c => c.id === id)).filter(Boolean) : cartes;
+  $("grille").innerHTML = source
+    .filter(c => (c.nom + " " + c.num).toLowerCase().includes(q))
+    .filter(c => !f || (f === "oui" ? !!possede[c.id] : f === "non" ? !possede[c.id] : possede[c.id]?.length > 1))
+    .map(c => `<button class="c ${possede[c.id] ? "oui" : "non"}" data-id="${esc(c.id)}" aria-pressed="${!!possede[c.id]}">
+      <img loading="lazy" referrerpolicy="no-referrer" src="${esc(c.img)}" alt="${esc(c.num)}">
+      <b>${esc(c.nom)}${possede[c.id]?.length > 1 ? " ×" + possede[c.id].length : ""}</b><span>${esc(c.num)} ${esc(c.rar)}</span><span>${prix(c.prix)}</span></button>`)
+    .join("");
+}
+
+let ouverte;
+function montrerFiche() {
+  const liste = possede[ouverte.id] || [];
+  $("titre").textContent = `${ouverte.nom} (${ouverte.num}) : ${liste.length} exemplaire(s)`;
+  $("historique").innerHTML = liste.map((x, i) => `<li>${x.date ? "Ajoutée le " + esc(x.date.split("-").reverse().join("/")) : "Date inconnue"}${x.mode ? ", " + esc(x.mode.toLowerCase()) : ""}${x.paye ? " " + esc(x.paye) + " €" : ""}${x.contre ? " contre " + esc(x.contre) : ""} <button data-i="${i}">Retirer</button></li>`).join("");
+}
+function champs() {
+  $("paye").hidden = $("mode").value !== "Achetée";
+  $("contre").hidden = $("mode").value !== "Échangée";
+}
+$("mode").onchange = champs;
+$("grille").onclick = e => {
+  const b = e.target.closest(".c");
+  if (!b) return;
+  ouverte = cartes.find(c => c.id === b.dataset.id) || fiches[b.dataset.id];
+  $("paye").value = $("contre").value = "";
+  $("date").value = aujourdhui();
+  champs();
+  montrerFiche();
+  $("fiche").showModal();
+};
+$("ajouter").onclick = () => {
+  const mode = $("mode").value;
+  ajouter(ouverte, { date: $("date").value, mode,
+    paye: mode === "Achetée" ? $("paye").value : "",
+    contre: mode === "Échangée" ? $("contre").value.trim() : "" });
+  montrerFiche();
+  afficher();
+};
+$("historique").onclick = e => {
+  const i = e.target.dataset.i;
+  if (i === undefined) return;
+  possede[ouverte.id].splice(i, 1);
+  if (!possede[ouverte.id].length) delete possede[ouverte.id];
+  sauver();
+  montrerFiche();
+  afficher();
+};
+$("retour").onclick = () => $("fiche").close();
+$("q").oninput = $("filtre").onchange = afficher;
+$("set").onchange = () => charger(false);
+$("maj").onclick = () => charger(true);
+$("export").onclick = () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify({ possede, fiches })], { type: "application/json" }));
+  a.download = "ma-collection-one-piece.json";
+  a.click();
+};
+$("import").onchange = async e => {
+  try {
+    const d = JSON.parse(await e.target.files[0].text());
+    Object.assign(possede, migrer(d.possede || d));
+    Object.assign(fiches, d.fiches);
+    sauver();
+    afficher();
+    $("etat").textContent = "Collection importée.";
+  } catch { $("etat").textContent = "Ce fichier n’est pas une sauvegarde valide."; }
+};
+
+// Scan : lecture du numéro, puis choix de la version
+let trouvees = [];
+const numero = t => {
+  const m = t.toUpperCase().replace(/\s/g, "").match(/(OP|ST|EB|PRB|P)[-–]?([0-9O]{2})?[-–]?([0-9O]{3})/);
+  if (!m) return null;
+  const n = x => x.replace(/O/g, "0");
+  return m[1] === "P" ? "P-" + n(m[3]) : m[2] ? m[1] + n(m[2]) + "-" + n(m[3]) : null;
+};
+
+async function chercher(num) {
+  $("choix").innerHTML = "";
+  $("msg").textContent = "Recherche de " + num + "…";
+  let data = [];
+  if (num.startsWith("P-")) {
+    try { data = (await get("/allPromoCards/")).filter(c => c.card_set_id === num); } catch {}
+  } else {
+    for (const type of ["sets", "decks"]) {
+      try { data = data.concat(await get(`/${type}/card/${num}/`)); } catch {}
+    }
+  }
+  trouvees = [...new Map(data.map(versCarte).map(c => [c.id, c])).values()];
+  $("msg").textContent = trouvees.length ? "Touche ta version pour l’ajouter." : "Aucune carte trouvée pour " + num + ". Vérifie le numéro et ta connexion.";
+  $("choix").innerHTML = trouvees.map((c, i) => `<button class="c" data-i="${i}">
+    <img referrerpolicy="no-referrer" src="${esc(c.img)}" alt="${esc(c.num)}">
+    <b>${esc(c.nom)}</b><span>${prix(c.prix)}</span></button>`).join("");
+}
+
+$("photo").onchange = async e => {
+  const fichier = e.target.files[0];
+  e.target.value = "";
+  if (!fichier) return;
+  $("choix").innerHTML = "";
+  $("num").value = "";
+  $("msg").textContent = "Lecture de la photo…";
+  $("scan").showModal();
+  try {
+    const img = await createImageBitmap(fichier);
+    const canvas = document.createElement("canvas");
+    const k = Math.min(1, 1800 / Math.max(img.width, img.height));
+    canvas.width = img.width * k;
+    canvas.height = img.height * k;
+    const ctx = canvas.getContext("2d");
+    ctx.filter = "grayscale(1) contrast(1.6)";
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const { data } = await Tesseract.recognize(canvas, "eng");
+    const num = numero(data.text);
+    if (!num) throw new Error();
+    $("num").value = num;
+    await chercher(num);
+  } catch {
+    $("msg").textContent = "Numéro illisible. Reprends en gros plan le coin en bas à droite, sans reflet, ou tape le numéro.";
+  }
+};
+$("chercher").onclick = () => {
+  const num = numero($("num").value);
+  num ? chercher(num) : $("msg").textContent = "Format attendu : OP01-001, ST01-001 ou P-001.";
+};
+$("choix").onclick = e => {
+  const b = e.target.closest(".c");
+  if (!b) return;
+  const c = trouvees[b.dataset.i];
+  $("msg").textContent = ajouter(c, { date: aujourdhui() }) ? c.nom + " ajoutée à ta collection." : "La sauvegarde a échoué.";
+  $("choix").innerHTML = "";
+  afficher();
+};
+$("fermer").onclick = () => $("scan").close();
+
+listeSets().then(liste => {
+  $("set").innerHTML = liste.map(s => `<option value="${esc(s.v)}">${esc(s.t)}</option>`).join("");
+  const d = lire("dernier");
+  if (liste.some(s => s.v === d)) $("set").value = d;
+  charger(false).then(() => {
+    if (listeHorsLigne) $("etat").textContent += " La base en ligne n’a pas envoyé sa liste d’extensions.";
+  });
+});
+</script>
+</body>
+</html>
