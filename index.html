@@ -45,6 +45,7 @@ footer{display:flex;gap:8px;flex-wrap:wrap;padding:12px}
   <input id="q" type="search" placeholder="Nom ou numéro">
   <select id="filtre" aria-label="Filtre"><option value="">Toutes</option><option value="oui">Possédées</option><option value="non">Manquantes</option><option value="doubles">Doublons de cette extension</option><option value="tous">Tous mes doublons</option></select>
   <button id="maj">Actualiser les prix</button>
+  <button id="parnom">Ajouter par nom</button>
   <label class="btn scan">Scanner une carte <input id="photo" type="file" accept="image/*" capture="environment" hidden></label>
 </div>
 <p id="etat" role="status"></p>
@@ -53,16 +54,18 @@ footer{display:flex;gap:8px;flex-wrap:wrap;padding:12px}
   <ul id="historique"></ul>
   <div class="outils">
     <select id="mode" aria-label="Comment je l’ai eue"><option>Achetée</option><option>Échangée</option><option>Tirée d’un booster</option><option>Offerte</option></select>
-    <input id="paye" type="number" min="0" step="0.01" inputmode="decimal" placeholder="Prix payé (€)">
+    <input id="paye" type="number" min="0" step="0.01" inputmode="decimal" placeholder="Prix payé par carte (€)">
     <input id="contre" placeholder="Échangée contre…">
     <input id="date" type="date" aria-label="Date d’obtention">
-    <button id="ajouter">Ajouter un exemplaire</button>
+    <input id="qte2" type="number" min="1" max="99" value="1" inputmode="numeric" aria-label="Nombre d’exemplaires">
+    <button id="ajouter">Ajouter</button>
     <button id="retour">Fermer</button>
   </div>
 </dialog>
 <dialog id="scan">
   <p id="msg" role="status"></p>
-  <div class="outils"><input id="num" placeholder="OP01-001" aria-label="Numéro de carte"><button id="chercher">Chercher</button></div>
+  <div class="outils"><input id="num" placeholder="Nom ou numéro" aria-label="Nom ou numéro de carte"><button id="chercher">Chercher</button></div>
+  <label>Nombre d’exemplaires <input id="qte" type="number" min="1" max="99" value="1" inputmode="numeric"></label>
   <div id="choix"></div>
   <button id="fermer">Fermer</button>
 </dialog>
@@ -147,8 +150,9 @@ function sauver() {
   if (!ok) $("etat").textContent = "La sauvegarde a échoué. Exporte ta collection.";
   return ok;
 }
-function ajouter(c, infos) {
-  (possede[c.id] ||= []).push(infos);
+function ajouter(c, infos, champ) {
+  const n = Math.min(99, Math.max(1, parseInt($(champ).value, 10) || 1));
+  for (let i = 0; i < n; i++) (possede[c.id] ||= []).push({ ...infos });
   fiches[c.id] = c;
   return sauver();
 }
@@ -187,6 +191,7 @@ $("grille").onclick = e => {
   $("paye").value = $("contre").value = "";
   $("date").value = aujourdhui();
   champs();
+  $("qte2").value = 1;
   montrerFiche();
   $("fiche").showModal();
 };
@@ -194,7 +199,8 @@ $("ajouter").onclick = () => {
   const mode = $("mode").value;
   ajouter(ouverte, { date: $("date").value, mode,
     paye: mode === "Achetée" ? $("paye").value : "",
-    contre: mode === "Échangée" ? $("contre").value.trim() : "" });
+    contre: mode === "Échangée" ? $("contre").value.trim() : "" }, "qte2");
+  $("qte2").value = 1;
   montrerFiche();
   afficher();
 };
@@ -316,16 +322,53 @@ $("photo").onchange = async e => {
     $("msg").textContent = "Comparaison impossible. Vérifie que les cartes de l’extension sont affichées, ou tape le numéro.";
   }
 };
+// Recherche par nom dans toutes les extensions (gardées en mémoire après la première fois)
+const parSet = new Map();
+let recherche = 0;
+async function chercherNom(texte) {
+  const n = ++recherche, sets = [...$("set").options].map(o => o.value);
+  let echecs = 0;
+  $("choix").innerHTML = "";
+  for (let i = 0; i < sets.length; i += 6) {
+    $("msg").textContent = `Recherche… ${i} / ${sets.length} extensions`;
+    await Promise.all(sets.slice(i, i + 6).map(async v => {
+      if (parSet.has(v)) return;
+      try {
+        parSet.set(v, lire("cartes:" + v) || (await get(v === "promos" ? "/allPromoCards/" : "/" + v + "/")).map(versCarte));
+      } catch { echecs++; }
+    }));
+    if (n !== recherche) return;
+  }
+  const simple = t => String(t).toLowerCase().replace(/[^a-z0-9]/g, "");
+  const q = simple(texte);
+  const toutes = new Map([...parSet.values()].flat().filter(c => simple(c.nom).includes(q)).map(c => [c.id, c]));
+  trouvees = [...toutes.values()].slice(0, 60);
+  $("msg").textContent = (toutes.size ? `${toutes.size} carte(s) trouvée(s).` : "Aucune carte trouvée.")
+    + (toutes.size > 60 ? " Précise le nom pour voir les autres." : "")
+    + (echecs ? ` ${echecs} extension(s) n’ont pas répondu.` : "");
+  $("choix").innerHTML = trouvees.map((c, i) => `<button class="c" data-i="${i}">
+    <img loading="lazy" referrerpolicy="no-referrer" src="${esc(c.img)}" alt="${esc(c.num)}">
+    <b>${esc(c.nom)}</b><span>${esc(c.num)} ${prix(c.prix)}</span></button>`).join("");
+}
 $("chercher").onclick = () => {
-  const num = numero($("num").value);
-  num ? chercher(num) : $("msg").textContent = "Format attendu : OP01-001, ST01-001 ou P-001.";
+  const texte = $("num").value.trim(), num = numero(texte);
+  if (num) chercher(num);
+  else if (texte.replace(/[^a-z0-9]/gi, "").length >= 2) chercherNom(texte);
+  else $("msg").textContent = "Tape au moins 2 lettres ou un numéro.";
+};
+$("num").onkeydown = e => { if (e.key === "Enter") $("chercher").click(); };
+$("parnom").onclick = () => {
+  $("choix").innerHTML = $("msg").textContent = $("num").value = "";
+  $("qte").value = 1;
+  $("scan").showModal();
 };
 $("choix").onclick = e => {
   const b = e.target.closest(".c");
   if (!b) return;
   const c = trouvees[b.dataset.i];
-  $("msg").textContent = ajouter(c, { date: aujourdhui() }) ? c.nom + " ajoutée à ta collection." : "La sauvegarde a échoué.";
+  $("msg").textContent = ajouter(c, { date: aujourdhui() }, "qte") ? c.nom + " : " + possede[c.id].length + " exemplaire(s) dans ta collection." : "La sauvegarde a échoué.";
   $("choix").innerHTML = "";
+  $("qte").value = 1;
   afficher();
 };
 $("fermer").onclick = () => $("scan").close();
