@@ -71,7 +71,6 @@ footer{display:flex;gap:8px;flex-wrap:wrap;padding:12px}
   <button id="export">Exporter ma collection</button>
   <label class="btn">Importer <input id="import" type="file" accept=".json" hidden></label>
 </footer>
-<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
 <script>
 const API = "https://optcgapi.com/api";
 const $ = id => document.getElementById(id);
@@ -256,30 +255,65 @@ async function chercher(num) {
     <b>${esc(c.nom)}</b><span>${prix(c.prix)}</span></button>`).join("");
 }
 
+// Reconnaissance par l’illustration : vignettes 16×22 comparées aux cartes de l’extension choisie
+const vignettes = new Map();
+function signature(img, zoom) {
+  const c = document.createElement("canvas");
+  c.width = 16; c.height = 22;
+  const ctx = c.getContext("2d", { willReadFrequently: true });
+  let h = Math.min(img.height, img.width * 88 / 63) * zoom, w = h * 63 / 88;
+  ctx.drawImage(img, (img.width - w) / 2, (img.height - h) / 2, w, h, 0, 0, 16, 22);
+  const px = ctx.getImageData(0, 0, 16, 22).data;
+  const v = [];
+  for (let canal = 0; canal < 3; canal++) {
+    const x = [];
+    for (let i = canal; i < px.length; i += 4) x.push(px[i]);
+    const moy = x.reduce((a, b) => a + b) / x.length;
+    const ecart = Math.sqrt(x.reduce((a, b) => a + (b - moy) ** 2, 0) / x.length) || 1;
+    v.push(...x.map(p => (p - moy) / ecart));
+  }
+  return v;
+}
+const distance = (a, b) => a.reduce((t, x, i) => t + (x - b[i]) ** 2, 0);
+
+// Le relais weserv.nl permet au navigateur d’analyser les images d’un autre site
+async function reference(c) {
+  if (!vignettes.has(c.img)) {
+    const r = await fetch("https://images.weserv.nl/?w=128&url=" + encodeURIComponent(c.img));
+    if (!r.ok) throw new Error();
+    vignettes.set(c.img, signature(await createImageBitmap(await r.blob()), 1));
+  }
+  return vignettes.get(c.img);
+}
+
 $("photo").onchange = async e => {
   const fichier = e.target.files[0];
   e.target.value = "";
   if (!fichier) return;
   $("choix").innerHTML = "";
   $("num").value = "";
-  $("msg").textContent = "Lecture de la photo…";
   $("scan").showModal();
   try {
-    const img = await createImageBitmap(fichier);
-    const canvas = document.createElement("canvas");
-    const k = Math.min(1, 1800 / Math.max(img.width, img.height));
-    canvas.width = img.width * k;
-    canvas.height = img.height * k;
-    const ctx = canvas.getContext("2d");
-    ctx.filter = "grayscale(1) contrast(1.6)";
-    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-    const { data } = await Tesseract.recognize(canvas, "eng");
-    const num = numero(data.text);
-    if (!num) throw new Error();
-    $("num").value = num;
-    await chercher(num);
+    const photo = await createImageBitmap(fichier);
+    const essais = [1, .9, .8, .7].map(z => signature(photo, z));
+    const liste = cartes.filter(c => c.img), scores = [];
+    for (let i = 0; i < liste.length; i += 8) {
+      $("msg").textContent = `Comparaison… ${i} / ${liste.length}`;
+      await Promise.all(liste.slice(i, i + 8).map(async c => {
+        try {
+          const ref = await reference(c);
+          scores.push({ c, d: Math.min(...essais.map(v => distance(v, ref))) });
+        } catch {}
+      }));
+    }
+    if (!scores.length) throw new Error();
+    trouvees = scores.sort((a, b) => a.d - b.d).slice(0, 6).map(x => x.c);
+    $("msg").textContent = "Cartes les plus ressemblantes. Touche la tienne, ou reprends la photo.";
+    $("choix").innerHTML = trouvees.map((c, i) => `<button class="c" data-i="${i}">
+      <img referrerpolicy="no-referrer" src="${esc(c.img)}" alt="${esc(c.num)}">
+      <b>${esc(c.nom)}</b><span>${esc(c.num)}</span></button>`).join("");
   } catch {
-    $("msg").textContent = "Numéro illisible. Reprends en gros plan le coin en bas à droite, sans reflet, ou tape le numéro.";
+    $("msg").textContent = "Comparaison impossible. Vérifie que les cartes de l’extension sont affichées, ou tape le numéro.";
   }
 };
 $("chercher").onclick = () => {
