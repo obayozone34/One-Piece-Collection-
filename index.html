@@ -13,6 +13,7 @@ body{margin:0;background:var(--fond);color:var(--texte);font:15px system-ui,sans
 header{background:var(--mer);color:#fff;padding:calc(12px + env(safe-area-inset-top)) 12px 12px}
 h1{font:34px "Pirata One",Georgia,serif;margin:0 0 6px;color:var(--paille)}
 progress{width:100%;height:12px;accent-color:var(--paille)}
+.outils select{flex:1 1 45%;min-width:0}
 .outils{display:flex;flex-wrap:wrap;gap:8px;padding:10px 12px}
 select,input,button,.btn{font:inherit;font-size:16px;padding:9px;border:1px solid #6b8ba0;border-radius:8px;background:var(--carte);color:var(--texte)}
 #set,#q{flex:1 1 100%;min-width:0}
@@ -44,6 +45,11 @@ footer{display:flex;gap:8px;flex-wrap:wrap;padding:12px}
   <select id="set" aria-label="Extension"></select>
   <input id="q" type="search" placeholder="Nom ou numéro">
   <select id="filtre" aria-label="Filtre"><option value="">Toutes</option><option value="oui">Possédées</option><option value="non">Manquantes</option><option value="doubles">Doublons de cette extension</option><option value="tous">Tous mes doublons</option></select>
+  <select id="tri" aria-label="Classer par"><option value="id">Classer par numéro</option><option value="nom">Par nom</option><option value="rar">Par rareté</option><option value="prix">Par valeur</option><option value="cout">Par coût</option><option value="type">Par type</option><option value="couleur">Par couleur</option><option value="qte">Par quantité</option></select>
+  <select id="rarete" aria-label="Rareté"><option value="">Toutes raretés</option></select>
+  <select id="type" aria-label="Type"><option value="">Tous types</option><option value="Leader">Leaders</option><option value="Character">Personnages</option><option value="Event">Événements</option><option value="Stage">Lieux</option></select>
+  <select id="couleur" aria-label="Couleur"><option value="">Toutes couleurs</option><option value="Red">Rouge</option><option value="Green">Vert</option><option value="Blue">Bleu</option><option value="Purple">Violet</option><option value="Black">Noir</option><option value="Yellow">Jaune</option></select>
+  <select id="foil" aria-label="Foil"><option value="">Foil et non foil</option><option value="1">Foil</option><option value="0">Non foil</option></select>
   <button id="maj">Actualiser les prix</button>
   <button id="parnom">Ajouter par nom</button>
   <label class="btn scan">Scanner une carte <input id="photo" type="file" accept="image/*" capture="environment" hidden></label>
@@ -51,6 +57,8 @@ footer{display:flex;gap:8px;flex-wrap:wrap;padding:12px}
 <p id="etat" role="status"></p>
 <dialog id="fiche">
   <h2 id="titre"></h2>
+  <p id="details"></p>
+  <label>Finition <select id="finition"><option value="">Automatique</option><option value="1">Foil</option><option value="0">Non foil</option></select></label>
   <ul id="historique"></ul>
   <div class="outils">
     <select id="mode" aria-label="Comment je l’ai eue"><option>Achetée</option><option>Échangée</option><option>Tirée d’un booster</option><option>Offerte</option></select>
@@ -83,6 +91,11 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0)
 const migrer = o => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, Array.isArray(v) ? v : [{}]]));
 let possede = migrer(lire("possede", {}));
 let fiches = lire("fiches", {});
+let foils = lire("foils", {});
+const RARETES = { L: "Leader", C: "Commune", UC: "Peu commune", R: "Rare", SR: "Super rare", SEC: "Secrète", SP: "Spéciale", TR: "Treasure rare", P: "Promo", PR: "Promo" };
+const ORDRE = ["C", "UC", "R", "L", "SR", "SEC", "SP", "TR", "P", "PR"];
+// Sans réponse de ta part, le foil est estimé d’après la rareté et le nom de la version
+const estFoil = c => foils[c.id] !== undefined ? foils[c.id] === "1" : ["L", "SR", "SEC", "SP", "TR"].includes(c.rar) || /parallel|alternate|manga|foil/i.test(c.nom);
 let cartes = [];
 let demande = 0;
 
@@ -119,7 +132,7 @@ async function listeSets() {
 
 async function charger(forcer) {
   const set = $("set").value, n = ++demande;
-  const cache = lire("cartes:" + set);
+  const cache = lire("cartes2:" + set);
   cartes = cache || [];
   afficher();
   ecrire("dernier", set);
@@ -129,7 +142,9 @@ async function charger(forcer) {
     const data = await get(set === "promos" ? "/allPromoCards/" : "/" + set + "/");
     if (n !== demande) return;
     cartes = data.map(versCarte).sort((a, b) => a.id.localeCompare(b.id));
-    ecrire("cartes:" + set, cartes);
+    ecrire("cartes2:" + set, cartes);
+    for (const c of cartes) if (possede[c.id]) fiches[c.id] = c;
+    ecrire("fiches", fiches);
     $("etat").textContent = "";
   } catch {
     if (n !== demande) return;
@@ -141,7 +156,8 @@ async function charger(forcer) {
 const versCarte = c => ({
   id: (c.card_image_id || c.card_set_id) + "|" + c.card_name,
   num: c.card_set_id, nom: c.card_name, img: c.card_image,
-  rar: c.rarity, prix: parseFloat(c.market_price)
+  rar: c.rarity, prix: parseFloat(c.market_price),
+  type: c.card_type, couleur: c.card_color, cout: parseInt(c.card_cost, 10)
 });
 const prix = p => Number.isFinite(p) ? p.toFixed(2) + " $" : "Prix inconnu";
 const aujourdhui = () => new Date().toLocaleDateString("fr-CA");
@@ -164,18 +180,26 @@ function afficher() {
   $("barre").value = cartes.length ? miennes.length / cartes.length : 0;
   $("stats").textContent = `${miennes.length} / ${cartes.length} cartes. Valeur possédée : ${prix(somme(miennes))}. Manquantes : ${prix(somme(cartes) - somme(miennes))}.`;
   const source = f === "tous" ? Object.keys(possede).map(id => fiches[id] || cartes.find(c => c.id === id)).filter(Boolean) : cartes;
-  $("grille").innerHTML = source
+  const rar = $("rarete").value, type = $("type").value, couleur = $("couleur").value, fo = $("foil").value, tri = $("tri").value;
+  const rares = [...new Set(source.map(c => c.rar).filter(Boolean).concat(rar || []))];
+  $("rarete").innerHTML = '<option value="">Toutes raretés</option>' + rares.map(r => `<option value="${esc(r)}">${esc(RARETES[r] || r)}</option>`).join("");
+  $("rarete").value = rar;
+  const cle = { nom: c => c.nom, rar: c => -ORDRE.indexOf(c.rar), prix: c => -(c.prix || 0), cout: c => Number.isFinite(c.cout) ? c.cout : 99, type: c => c.type || "", couleur: c => c.couleur || "", qte: c => -(possede[c.id]?.length || 0), id: c => c.id }[tri];
+  $("grille").innerHTML = [...source].sort((a, b) => cle(a) > cle(b) ? 1 : cle(a) < cle(b) ? -1 : 0)
+    .filter(c => (!rar || c.rar === rar) && (!type || c.type === type) && (!couleur || String(c.couleur).includes(couleur)) && (!fo || (fo === "1") === estFoil(c)))
     .filter(c => (c.nom + " " + c.num).toLowerCase().includes(q))
     .filter(c => !f || (f === "oui" ? !!possede[c.id] : f === "non" ? !possede[c.id] : possede[c.id]?.length > 1))
     .map(c => `<button class="c ${possede[c.id] ? "oui" : "non"}" data-id="${esc(c.id)}" aria-pressed="${!!possede[c.id]}">
       <img loading="lazy" referrerpolicy="no-referrer" src="${esc(c.img)}" alt="${esc(c.num)}">
-      <b>${esc(c.nom)}${possede[c.id]?.length > 1 ? " ×" + possede[c.id].length : ""}</b><span>${esc(c.num)} ${esc(c.rar)}</span><span>${prix(c.prix)}</span></button>`)
+      <b>${esc(c.nom)}${possede[c.id]?.length > 1 ? " ×" + possede[c.id].length : ""}</b><span>${esc(c.num)} ${esc(RARETES[c.rar] || c.rar)}${estFoil(c) ? " ✨" : ""}</span><span>${prix(c.prix)}</span></button>`)
     .join("");
 }
 
 let ouverte;
 function montrerFiche() {
   const liste = possede[ouverte.id] || [];
+  $("details").textContent = `Rareté : ${RARETES[ouverte.rar] || ouverte.rar || "inconnue"}. ${estFoil(ouverte) ? "Foil ✨" : "Non foil"}${foils[ouverte.id] === undefined ? " (estimation)" : ""}.`;
+  $("finition").value = foils[ouverte.id] ?? "";
   $("titre").textContent = `${ouverte.nom} (${ouverte.num}) : ${liste.length} exemplaire(s)`;
   $("historique").innerHTML = liste.map((x, i) => `<li>${x.date ? "Ajoutée le " + esc(x.date.split("-").reverse().join("/")) : "Date inconnue"}${x.mode ? ", " + esc(x.mode.toLowerCase()) : ""}${x.paye ? " " + esc(x.paye) + " €" : ""}${x.contre ? " contre " + esc(x.contre) : ""} <button data-i="${i}">Retirer</button></li>`).join("");
 }
@@ -184,6 +208,12 @@ function champs() {
   $("contre").hidden = $("mode").value !== "Échangée";
 }
 $("mode").onchange = champs;
+$("finition").onchange = () => {
+  $("finition").value === "" ? delete foils[ouverte.id] : foils[ouverte.id] = $("finition").value;
+  ecrire("foils", foils);
+  montrerFiche();
+  afficher();
+};
 $("grille").onclick = e => {
   const b = e.target.closest(".c");
   if (!b) return;
@@ -215,11 +245,12 @@ $("historique").onclick = e => {
 };
 $("retour").onclick = () => $("fiche").close();
 $("q").oninput = $("filtre").onchange = afficher;
+for (const id of ["tri", "rarete", "type", "couleur", "foil"]) $(id).onchange = afficher;
 $("set").onchange = () => charger(false);
 $("maj").onclick = () => charger(true);
 $("export").onclick = () => {
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([JSON.stringify({ possede, fiches })], { type: "application/json" }));
+  a.href = URL.createObjectURL(new Blob([JSON.stringify({ possede, fiches, foils })], { type: "application/json" }));
   a.download = "ma-collection-one-piece.json";
   a.click();
 };
@@ -228,6 +259,8 @@ $("import").onchange = async e => {
     const d = JSON.parse(await e.target.files[0].text());
     Object.assign(possede, migrer(d.possede || d));
     Object.assign(fiches, d.fiches);
+    Object.assign(foils, d.foils);
+    ecrire("foils", foils);
     sauver();
     afficher();
     $("etat").textContent = "Collection importée.";
@@ -334,7 +367,7 @@ async function chercherNom(texte) {
     await Promise.all(sets.slice(i, i + 6).map(async v => {
       if (parSet.has(v)) return;
       try {
-        parSet.set(v, lire("cartes:" + v) || (await get(v === "promos" ? "/allPromoCards/" : "/" + v + "/")).map(versCarte));
+        parSet.set(v, lire("cartes2:" + v) || (await get(v === "promos" ? "/allPromoCards/" : "/" + v + "/")).map(versCarte));
       } catch { echecs++; }
     }));
     if (n !== recherche) return;
