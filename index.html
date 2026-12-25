@@ -42,6 +42,7 @@ footer{display:flex;gap:8px;flex-wrap:wrap;padding:12px}
   <div id="stats">Chargement…</div>
 </header>
 <div class="outils">
+  <select id="langue" aria-label="Langue des cartes"><option value="en">🇬🇧 Anglais</option><option value="fr">🇫🇷 Français</option><option value="jp">🇯🇵 Japonais</option></select>
   <select id="set" aria-label="Extension"></select>
   <input id="q" type="search" placeholder="Nom ou numéro">
   <select id="filtre" aria-label="Filtre"><option value="">Toutes</option><option value="oui">Possédées</option><option value="non">Manquantes</option><option value="doubles">Doublons de cette extension</option><option value="tous">Tous mes doublons</option></select>
@@ -107,6 +108,52 @@ async function get(chemin) {
 
 // Liste intégrée : toutes les extensions restent visibles même si la base ne répond pas
 let listeHorsLigne = false;
+// Cartes françaises et japonaises : données officielles reprises par le projet Punk Records (sans prix)
+const PUNK = "https://raw.githubusercontent.com/buhbbl/punk-records/main/";
+const DOSSIER = { fr: "french", jp: "japanese" };
+const CODE_RAR = { Common: "C", Uncommon: "UC", Rare: "R", SuperRare: "SR", SecretRare: "SEC", Leader: "L", Special: "SP", TreasureRare: "TR", Promo: "P" };
+const COULEUR = { Rouge: "Red", Vert: "Green", Bleu: "Blue", Violet: "Purple", Noir: "Black", Jaune: "Yellow", "赤": "Red", "緑": "Green", "青": "Blue", "紫": "Purple", "黒": "Black", "黄": "Yellow" };
+async function getPunk(chemin) {
+  const r = await fetch(PUNK + chemin);
+  if (!r.ok) throw new Error("Erreur " + r.status);
+  return r.json();
+}
+async function listePunk(l) {
+  const packs = await getPunk(DOSSIER[l] + "/packs.json");
+  // Même ordre que la liste officielle : boosters récents d’abord, puis decks, puis promos et autres
+  const RANG = { PRB: 0, EB: 1, OP: 2, ST: 3 };
+  const rang = p => {
+    const m = String(p.raw_title).match(/(PRB|EB|OP|ST)\s*-?\s*(\d+)/i);
+    return m ? [RANG[m[1].toUpperCase()], -parseInt(m[2], 10)] : [4, 0];
+  };
+  const liste = Object.values(packs).sort((x, y) => {
+    const a = rang(x), b = rang(y);
+    return a[0] - b[0] || a[1] - b[1];
+  }).map(p => {
+    const t = p.title_parts || {};
+    return { v: l + ":" + p.id, t: [t.prefix, t.title, t.label].filter(Boolean).join(" ") || p.raw_title || p.id };
+  });
+  if (liste.length) ecrire("packs:" + l, liste);
+  return liste;
+}
+async function chargerPunk(l, pack) {
+  let data;
+  try { data = await getPunk(`${DOSSIER[l]}/data/${pack}.json`); }
+  catch { data = await getPunk(`${DOSSIER[l]}/cards/${pack}.json`); }
+  return data.map(c => ({
+    id: l + "|" + c.id + "|" + c.name, langue: l,
+    num: c.id, nom: c.name, img: c.img_full_url || c.img_url,
+    rar: CODE_RAR[c.rarity] || c.rarity, prix: NaN,
+    type: c.category, couleur: (c.colors || []).map(x => COULEUR[x] || x).join(" "),
+    cout: Number.isFinite(c.cost) ? c.cost : NaN
+  }));
+}
+async function chargerSet(v) {
+  const m = v.match(/^(fr|jp):(.+)$/);
+  return m ? chargerPunk(m[1], m[2]) : (await get(CHEMIN[v] || "/" + v + "/")).map(versCarte);
+}
+const simple = t => String(t).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^\p{L}\p{N}]/gu, "");
+
 async function listeSets() {
   const code = (p, i) => p + "-" + String(i).padStart(2, "0");
   const suite = (p, n) => Array.from({ length: n }, (_, i) => code(p, i + 1));
@@ -139,7 +186,7 @@ async function charger(forcer) {
   if (cache?.length && !forcer) { $("etat").textContent = ""; return; }
   $("etat").textContent = "Chargement des cartes…";
   try {
-    const data = set === "ib" ? await illustrationBox(n) : (await get(CHEMIN[set] || "/" + set + "/")).map(versCarte);
+    const data = set === "ib" ? await illustrationBox(n) : await chargerSet(set);
     if (n !== demande) return;
     cartes = data.sort((a, b) => a.id.localeCompare(b.id));
     if (cartes.length) ecrire("cartes2:" + set, cartes);
@@ -157,10 +204,10 @@ async function charger(forcer) {
 const versCarte = c => ({
   id: (c.card_image_id || c.card_set_id || c.card_image) + "|" + c.card_name,
   num: c.card_set_id, nom: c.card_name, img: c.card_image,
-  rar: c.rarity, prix: parseFloat(c.market_price),
+  langue: "en", rar: c.rarity, prix: parseFloat(c.market_price),
   type: c.card_type, couleur: c.card_color, cout: parseInt(c.card_cost, 10)
 });
-const prix = p => Number.isFinite(p) ? p.toFixed(2) + " $" : "Prix inconnu";
+const prix = p => Number.isFinite(p) ? p.toFixed(2) + " $" : "Pas de prix";
 const aujourdhui = () => new Date().toLocaleDateString("fr-CA");
 function sauver() {
   const ok = ecrire("possede", possede) && ecrire("fiches", fiches);
@@ -192,7 +239,7 @@ function afficher() {
     .filter(c => !f || (f === "oui" ? !!possede[c.id] : f === "non" ? !possede[c.id] : possede[c.id]?.length > 1))
     .map(c => `<button class="c ${possede[c.id] ? "oui" : "non"}" data-id="${esc(c.id)}" aria-pressed="${!!possede[c.id]}">
       <img loading="lazy" referrerpolicy="no-referrer" src="${esc(c.img)}" alt="${esc(c.num)}">
-      <b>${esc(c.nom)}${possede[c.id]?.length > 1 ? " ×" + possede[c.id].length : ""}</b><span>${esc(c.num)} ${esc(RARETES[c.rar] || c.rar)}${estFoil(c) ? " ✨" : ""}</span><span>${prix(c.prix)}</span></button>`)
+      <b>${esc(c.nom)}${possede[c.id]?.length > 1 ? " ×" + possede[c.id].length : ""}</b><span>${c.langue === "fr" ? "🇫🇷 " : c.langue === "jp" ? "🇯🇵 " : ""}${esc(c.num)} ${esc(RARETES[c.rar] || c.rar)}${estFoil(c) ? " ✨" : ""}</span><span>${prix(c.prix)}</span></button>`)
     .join("");
 }
 
@@ -371,7 +418,7 @@ async function chargerTout(n, texte) {
     await Promise.all(sets.slice(i, i + 6).map(async v => {
       if (parSet.has(v)) return;
       try {
-        parSet.set(v, lire("cartes2:" + v) || (await get(CHEMIN[v] || "/" + v + "/")).map(versCarte));
+        parSet.set(v, lire("cartes2:" + v) || await chargerSet(v));
       } catch { echecs++; }
     }));
   }
@@ -388,9 +435,8 @@ async function chercherNom(texte) {
   $("choix").innerHTML = "";
   const echecs = await chargerTout(n, "Recherche");
   if (echecs < 0) return;
-  const simple = t => String(t).toLowerCase().replace(/[^a-z0-9]/g, "");
   const q = simple(texte);
-  const toutes = new Map([...parSet.values()].flat().filter(c => simple(c.nom).includes(q)).map(c => [c.id, c]));
+  const toutes = new Map([...parSet.values()].flat().filter(c => simple(c.nom).includes(q) || simple(c.num).includes(q)).map(c => [c.id, c]));
   trouvees = [...toutes.values()].slice(0, 60);
   $("msg").textContent = (toutes.size ? `${toutes.size} carte(s) trouvée(s).` : "Aucune carte trouvée.")
     + (toutes.size > 60 ? " Précise le nom pour voir les autres." : "")
@@ -401,9 +447,9 @@ async function chercherNom(texte) {
 }
 $("chercher").onclick = () => {
   const texte = $("num").value.trim(), num = numero(texte);
-  if (num) chercher(num);
-  else if (texte.replace(/[^a-z0-9]/gi, "").length >= 2) chercherNom(texte);
-  else $("msg").textContent = "Tape au moins 2 lettres ou un numéro.";
+  if (num && $("langue").value === "en") chercher(num);
+  else if (simple(texte).length >= 2) chercherNom(texte);
+  else $("msg").textContent = "Tape au moins 2 caractères ou un numéro.";
 };
 $("num").onkeydown = e => { if (e.key === "Enter") $("chercher").click(); };
 $("parnom").onclick = () => {
@@ -422,14 +468,22 @@ $("choix").onclick = e => {
 };
 $("fermer").onclick = () => $("scan").close();
 
-listeSets().then(liste => {
+async function remplirSets() {
+  const l = $("langue").value;
+  ecrire("langue", l);
+  let liste = [];
+  try { liste = l === "en" ? await listeSets() : await listePunk(l); } catch {}
+  if (!liste.length) liste = lire("packs:" + l, []);
   $("set").innerHTML = liste.map(s => `<option value="${esc(s.v)}">${esc(s.t)}</option>`).join("");
   const d = lire("dernier");
   if (liste.some(s => s.v === d)) $("set").value = d;
-  charger(false).then(() => {
-    if (listeHorsLigne) $("etat").textContent += " La base en ligne n’a pas envoyé sa liste d’extensions.";
-  });
-});
+  if (!liste.length) { cartes = []; afficher(); $("etat").textContent = "Liste des extensions indisponible. Vérifie ta connexion."; return; }
+  await charger(false);
+  if (l === "en" && listeHorsLigne) $("etat").textContent += " La base en ligne n’a pas envoyé sa liste d’extensions.";
+}
+$("langue").onchange = remplirSets;
+$("langue").value = lire("langue", "en");
+remplirSets();
 </script>
 </body>
 </html>
