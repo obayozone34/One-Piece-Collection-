@@ -86,6 +86,15 @@ footer{display:flex;gap:8px;flex-wrap:wrap;padding:12px}
 <script>
 const API = "https://optcgapi.com/api";
 const $ = id => document.getElementById(id);
+// Si une illustration ne charge pas : 1) avec l’origine du site, 2) via le relais images.weserv.nl, 3) texte du nom
+document.addEventListener("error", e => {
+  const i = e.target;
+  if (i.tagName !== "IMG" || !i.dataset.src) return;
+  const etape = Number(i.dataset.etape || 0);
+  i.dataset.etape = etape + 1;
+  if (etape === 0) { i.referrerPolicy = "origin"; i.src = i.dataset.src; }
+  else if (etape === 1) { i.removeAttribute("referrerpolicy"); i.src = "https://images.weserv.nl/?w=300&url=" + encodeURIComponent(i.dataset.src); }
+}, true);
 const lire = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const ecrire = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } };
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
@@ -238,7 +247,7 @@ function afficher() {
     .filter(c => (c.nom + " " + c.num).toLowerCase().includes(q))
     .filter(c => !f || (f === "oui" ? !!possede[c.id] : f === "non" ? !possede[c.id] : possede[c.id]?.length > 1))
     .map(c => `<button class="c ${possede[c.id] ? "oui" : "non"}" data-id="${esc(c.id)}" aria-pressed="${!!possede[c.id]}">
-      <img loading="lazy" referrerpolicy="no-referrer" src="${esc(c.img)}" alt="${esc(c.num)}">
+      <img loading="lazy" referrerpolicy="no-referrer" data-src="${esc(c.img)}" src="${esc(c.img)}" alt="${esc(c.nom)}">
       <b>${esc(c.nom)}${possede[c.id]?.length > 1 ? " ×" + possede[c.id].length : ""}</b><span>${c.langue === "fr" ? "🇫🇷 " : c.langue === "jp" ? "🇯🇵 " : ""}${esc(c.num)} ${esc(RARETES[c.rar] || c.rar)}${estFoil(c) ? " ✨" : ""}</span><span>${prix(c.prix)}</span></button>`)
     .join("");
 }
@@ -338,7 +347,7 @@ async function chercher(num) {
   trouvees = [...new Map(data.map(versCarte).map(c => [c.id, c])).values()];
   $("msg").textContent = trouvees.length ? "Touche ta version pour l’ajouter." : "Aucune carte trouvée pour " + num + ". Vérifie le numéro et ta connexion.";
   $("choix").innerHTML = trouvees.map((c, i) => `<button class="c" data-i="${i}">
-    <img referrerpolicy="no-referrer" src="${esc(c.img)}" alt="${esc(c.num)}">
+    <img referrerpolicy="no-referrer" data-src="${esc(c.img)}" src="${esc(c.img)}" alt="${esc(c.nom)}">
     <b>${esc(c.nom)}</b><span>${prix(c.prix)}</span></button>`).join("");
 }
 
@@ -397,7 +406,7 @@ $("photo").onchange = async e => {
     trouvees = scores.sort((a, b) => a.d - b.d).slice(0, 6).map(x => x.c);
     $("msg").textContent = "Cartes les plus ressemblantes. Touche la tienne, ou reprends la photo.";
     $("choix").innerHTML = trouvees.map((c, i) => `<button class="c" data-i="${i}">
-      <img referrerpolicy="no-referrer" src="${esc(c.img)}" alt="${esc(c.num)}">
+      <img referrerpolicy="no-referrer" data-src="${esc(c.img)}" src="${esc(c.img)}" alt="${esc(c.nom)}">
       <b>${esc(c.nom)}</b><span>${esc(c.num)}</span></button>`).join("");
   } catch {
     $("msg").textContent = "Comparaison impossible. Vérifie que les cartes de l’extension sont affichées, ou tape le numéro.";
@@ -442,7 +451,7 @@ async function chercherNom(texte) {
     + (toutes.size > 60 ? " Précise le nom pour voir les autres." : "")
     + (echecs ? ` ${echecs} extension(s) n’ont pas répondu.` : "");
   $("choix").innerHTML = trouvees.map((c, i) => `<button class="c" data-i="${i}">
-    <img loading="lazy" referrerpolicy="no-referrer" src="${esc(c.img)}" alt="${esc(c.num)}">
+    <img loading="lazy" referrerpolicy="no-referrer" data-src="${esc(c.img)}" src="${esc(c.img)}" alt="${esc(c.nom)}">
     <b>${esc(c.nom)}</b><span>${esc(c.num)} ${prix(c.prix)}</span></button>`).join("");
 }
 $("chercher").onclick = () => {
