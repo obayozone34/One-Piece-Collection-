@@ -127,7 +127,7 @@ async function listeSets() {
     } catch {}
   }
   listeHorsLigne = !recu;
-  return [...base, { v: "promos", t: "Cartes promo" }];
+  return [...base, { v: "promos", t: "Cartes promo" }, { v: "don", t: "Cartes DON!!" }, { v: "ib", t: "Illustration Box (toutes extensions)" }];
 }
 
 async function charger(forcer) {
@@ -136,16 +136,17 @@ async function charger(forcer) {
   cartes = cache || [];
   afficher();
   ecrire("dernier", set);
-  if (cache && !forcer) { $("etat").textContent = ""; return; }
+  if (cache?.length && !forcer) { $("etat").textContent = ""; return; }
   $("etat").textContent = "Chargement des cartes…";
   try {
-    const data = await get(set === "promos" ? "/allPromoCards/" : "/" + set + "/");
+    const data = set === "ib" ? await illustrationBox(n) : (await get(CHEMIN[set] || "/" + set + "/")).map(versCarte);
     if (n !== demande) return;
-    cartes = data.map(versCarte).sort((a, b) => a.id.localeCompare(b.id));
-    ecrire("cartes2:" + set, cartes);
+    cartes = data.sort((a, b) => a.id.localeCompare(b.id));
+    if (cartes.length) ecrire("cartes2:" + set, cartes);
+    else $("etat").textContent = "Aucune carte Illustration Box trouvée dans la base.";
     for (const c of cartes) if (possede[c.id]) fiches[c.id] = c;
     ecrire("fiches", fiches);
-    $("etat").textContent = "";
+    if (cartes.length) $("etat").textContent = "";
   } catch {
     if (n !== demande) return;
     $("etat").textContent = "Impossible de charger les cartes. Vérifie ta connexion, puis touche « Actualiser les prix ».";
@@ -154,7 +155,7 @@ async function charger(forcer) {
 }
 
 const versCarte = c => ({
-  id: (c.card_image_id || c.card_set_id) + "|" + c.card_name,
+  id: (c.card_image_id || c.card_set_id || c.card_image) + "|" + c.card_name,
   num: c.card_set_id, nom: c.card_name, img: c.card_image,
   rar: c.rarity, prix: parseFloat(c.market_price),
   type: c.card_type, couleur: c.card_color, cout: parseInt(c.card_cost, 10)
@@ -357,21 +358,36 @@ $("photo").onchange = async e => {
 };
 // Recherche par nom dans toutes les extensions (gardées en mémoire après la première fois)
 const parSet = new Map();
+const CHEMIN = { promos: "/allPromoCards/", don: "/allDonCards/" };
 let recherche = 0;
-async function chercherNom(texte) {
-  const n = ++recherche, sets = [...$("set").options].map(o => o.value);
+// Charge toutes les extensions (une fois par session). Renvoie le nombre d’échecs.
+async function chargerTout(n, texte) {
+  const sets = [...$("set").options].map(o => o.value).filter(v => v !== "ib");
   let echecs = 0;
-  $("choix").innerHTML = "";
   for (let i = 0; i < sets.length; i += 6) {
-    $("msg").textContent = `Recherche… ${i} / ${sets.length} extensions`;
+    if (n !== recherche) return -1;
+    $("msg").textContent = `${texte}… ${i} / ${sets.length} extensions`;
+    $("etat").textContent = $("scan").open ? "" : `${texte}… ${i} / ${sets.length} extensions`;
     await Promise.all(sets.slice(i, i + 6).map(async v => {
       if (parSet.has(v)) return;
       try {
-        parSet.set(v, lire("cartes2:" + v) || (await get(v === "promos" ? "/allPromoCards/" : "/" + v + "/")).map(versCarte));
+        parSet.set(v, lire("cartes2:" + v) || (await get(CHEMIN[v] || "/" + v + "/")).map(versCarte));
       } catch { echecs++; }
     }));
-    if (n !== recherche) return;
   }
+  return echecs;
+}
+// Les cartes Illustration Box portent « Illustration Box » dans leur nom
+async function illustrationBox(n) {
+  recherche = n;
+  await chargerTout(n, "Recherche des Illustration Box");
+  return [...new Map([...parSet.values()].flat().filter(c => /illustration box/i.test(c.nom)).map(c => [c.id, c])).values()];
+}
+async function chercherNom(texte) {
+  const n = ++recherche;
+  $("choix").innerHTML = "";
+  const echecs = await chargerTout(n, "Recherche");
+  if (echecs < 0) return;
   const simple = t => String(t).toLowerCase().replace(/[^a-z0-9]/g, "");
   const q = simple(texte);
   const toutes = new Map([...parSet.values()].flat().filter(c => simple(c.nom).includes(q)).map(c => [c.id, c]));
